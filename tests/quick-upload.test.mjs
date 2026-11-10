@@ -76,3 +76,69 @@ test('quick upload continues to route large files through existing chunk and dir
     }
     assert.deepEqual(calls, ['single','chunks','chunks','direct']);
 });
+
+for (const compact of [false, true]) {
+    test(`700 MiB Telegram upload initializes, sends every chunk and merges (compact=${compact})`, async () => {
+        const requests = [], slices = [];
+        let succeeded = false, uploadError;
+        const {vm} = uploadVM(async options => {
+            requests.push(options);
+            const url = new URL(options.url, 'https://example.test');
+            if (url.searchParams.get('initChunked') === 'true') {
+                if (compact) {
+                    vm.uploadFolder = '切换后的目录';
+                    vm.channelName = 'different-channel';
+                }
+                return {data:{success:true,uploadId:'large-file-session'}};
+            }
+            return {data:{success:true}};
+        });
+        vm.compact = compact;
+        vm.activeUploads = 1;
+        vm.$message.closeAll = () => {};
+        const file = {
+            uid:700, name:'large-video.mp4', type:'video/mp4', size:700*1024*1024,
+            slice(start, end) {
+                slices.push([start, end]);
+                // Exercise large-file boundaries without allocating 700 MiB or using a network.
+                return new Blob(['chunk'], {type:this.type});
+            }
+        };
+        vm.fileList.push({uid:file.uid, serverCompress:false,
+            ...(compact ? {uploadFolder:vm.uploadFolder,channelName:vm.channelName,uploadChannel:vm.uploadChannel} : {})});
+
+        await vm.uploadFileInChunks({file, onSuccess:() => { succeeded = true; },
+            onError:error => { uploadError = error; }, onProgress() {}});
+
+        assert.equal(uploadError, undefined);
+        assert.equal(succeeded, true);
+        assert.equal(requests.length, 46);
+        assert.equal(new URL(requests[0].url, 'https://example.test').searchParams.get('initChunked'), 'true');
+        assert.equal(requests[0].data.get('totalChunks'), '44');
+        for (const options of requests) {
+            const url = new URL(options.url, 'https://example.test');
+            assert.equal(url.searchParams.get('uploadChannel'), 'telegram');
+            assert.equal(url.searchParams.get('channelName'), 'saved-channel');
+            assert.equal(url.searchParams.get('uploadFolder'), '资料/原目录');
+            assert.equal(options.withAuthCode, true);
+        }
+        for (let i = 0; i < 44; i++) {
+            const chunk = requests[i+1];
+            const url = new URL(chunk.url, 'https://example.test');
+            assert.equal(url.searchParams.get('chunked'), 'true');
+            assert.equal(url.searchParams.has('merge'), false);
+            assert.equal(chunk.data.get('chunkIndex'), String(i));
+            assert.equal(chunk.data.get('uploadId'), 'large-file-session');
+            assert.equal(chunk.data.get('totalChunks'), '44');
+            assert.deepEqual(slices[i], [i*16*1024*1024, Math.min((i+1)*16*1024*1024, file.size)]);
+        }
+        const merge = requests.at(-1);
+        assert.equal(new URL(merge.url, 'https://example.test').searchParams.get('merge'), 'true');
+        assert.equal(merge.data.get('uploadId'), 'large-file-session');
+        assert.equal(merge.data.get('totalChunks'), '44');
+        assert.equal(vm.fileList[0].uploadId, 'large-file-session');
+        assert.equal(vm.activeUploads, 0);
+        assert.equal(vm.abortControllers.size, 0);
+        assert.equal(vm.exceptionList.length, 0);
+    });
+}

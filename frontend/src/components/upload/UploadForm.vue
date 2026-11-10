@@ -600,10 +600,10 @@ methods: {
             console.log('分块上传初始化成功，uploadId:', uploadId)
 
             // 记录 totalChunks 和 uploadId 到文件项，用于后续清理
-            const fileItem = this.fileList.find(item => item.uid === file.file.uid)
-            if (fileItem) {
-                fileItem.totalChunks = totalChunks
-                fileItem.uploadId = uploadId
+            const sessionFileItem = this.fileList.find(item => item.uid === file.file.uid)
+            if (sessionFileItem) {
+                sessionFileItem.totalChunks = totalChunks
+                sessionFileItem.uploadId = uploadId
             }
 
             // 第二步：并发上传所有分块
