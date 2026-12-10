@@ -6,6 +6,7 @@ import { authenticate, AUTH_SCOPE } from '../functions/utils/auth/authCore.js';
 import { onRequest as listFiles } from '../functions/api/manage/list.js';
 import { storedSubfolders, validFolder, updateFolderEntries } from '../functions/utils/organizationCatalog.js';
 import { agentOpenApi } from '../functions/utils/agentOpenApi.js';
+import { onRequest as upload } from '../functions/upload/index.js';
 function fixture() {
     const map = new Map(); const tasks = [];
     const env = { TG_BOT_TOKEN:'123:test', TG_CHAT_ID:'-100123', img_url: {
@@ -18,6 +19,7 @@ function fixture() {
     map.set('manage@sysConfig@security',{value:JSON.stringify({apiTokens:{tokens:{
         agent:{id:'agent',token:'test-agent',permissions:['organize']},
         list:{id:'list',token:'test-list',permissions:['list']},
+        upload:{id:'upload',token:'test-upload',permissions:['upload'],permissionVersion:2},
         expired:{id:'expired',token:'expired',permissions:['organize'],expiresAt:'2000-01-01T00:00:00Z'},
         malformed:{id:'malformed',token:'malformed',permissions:['organize'],expiresAt:'invalid'}
     }}})});
@@ -104,6 +106,60 @@ test('OpenAPI exposes authenticated organization methods without destructive ope
     assert.ok(validFolder('资料/2026'));assert.ok(validFolder('',true));
 });
 
+
+test('upload-only Agent discovers the existing upload route and creates a file with a fixed link', async () => {
+    const f = fixture();
+    f.env.dev_mode = 'true';
+    const objects = new Map();
+    f.env.img_r2 = { put: async (path, file) => objects.set(path, await file.text()) };
+
+    const capabilities = await (await agent(f.context('', 'GET', null, 'test-upload'))).json();
+    assert.deepEqual(capabilities.operations, ['uploadFile']);
+    assert.equal(capabilities.upload.permission, 'upload');
+    assert.equal((await agent(f.context('files', 'GET', null, 'test-upload'))).status, 403);
+
+    const readOnly = await (await agent(f.context('', 'GET', null, 'test-list'))).json();
+    assert.ok(!readOnly.operations.includes('uploadFile'));
+    assert.equal(readOnly.upload, null);
+
+    const schema = await (await agent(f.context('openapi.json', 'GET', null, 'test-upload'))).json();
+    const uploadPath = schema.paths['/upload'];
+    assert.equal(uploadPath.servers[0].url + '/upload', capabilities.upload.endpoint);
+    assert.equal(uploadPath.post.operationId, capabilities.operations[0]);
+    const formSchema = uploadPath.post.requestBody.content[capabilities.upload.contentType].schema;
+    assert.deepEqual(formSchema.required, capabilities.upload.fields);
+    assert.equal(formSchema.properties.file.format, 'binary');
+
+    const url = new URL(capabilities.upload.endpoint);
+    url.search = new URLSearchParams({
+        uploadChannel: 'cfr2', uploadFolder: 'reports', returnFormat: 'full', autoRetry: 'false'
+    });
+    const request = token => {
+        const body = new FormData();
+        body.set('file', new Blob(['report contents'], { type: 'text/plain' }), 'report.txt');
+        return { ...f.context(), request: new Request(url, {
+            method: capabilities.upload.method, headers: { Authorization: 'Bearer ' + token }, body
+        }) };
+    };
+
+    assert.equal((await upload(request('test-list'))).status, 401);
+    assert.equal(objects.size, 0);
+
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async () => Response.json({});
+    try {
+        const response = await upload(request('test-upload'));
+        assert.equal(response.status, 200, await response.clone().text());
+        const [{ src }] = await response.json();
+        assert.match(src, /^https:\/\/img\.example\/file\/f_[a-f0-9]{32}$/);
+        assert.equal(objects.get('reports/report.txt'), 'report contents');
+        const stored = await f.db.getWithMetadata('reports/report.txt');
+        assert.equal(stored.metadata.FixedId, src.split('/').pop());
+        await Promise.all(f.tasks);
+    } finally {
+        globalThis.fetch = originalFetch;
+    }
+});
 
 test('file listing returns stable IDs and only allowed fields, ignores admin action query',async()=>{
     const f=fixture();const id=await addFile(f);

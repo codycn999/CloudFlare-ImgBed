@@ -1,11 +1,11 @@
 # Agent 文件整理接入说明
 
-此功能让具备 HTTP 工具调用能力的 Agent 整理图床文件，不会自行调用 AI 服务。
+具备 HTTP 工具调用能力的 Agent 可以上传和整理图床文件。
 
 ## 启用
 
 1. 打开“系统设置 → 安全设置 → API Token 管理”。
-2. 点击“创建 Agent 密钥”，默认授予“文件浏览 + 文件整理”，有效期为 7 天；只需读取时取消“文件整理”。
+2. 点击“创建 Agent 密钥”，默认授予“文件浏览 + 文件整理”，有效期为 7 天；只需读取时取消“文件整理”。只需上传时，改为仅勾选“文件上传”。
 3. 创建后保存完整密钥，通过 Agent 的安全配置提供。管理员以后也可点击列表中密钥旁的复制图标获取完整值；此操作需要管理员登录会话。不要把密钥放进 URL、公开文档或日志。
 4. 打开“Agent 接入说明”，复制说明给 Agent，再告诉它具体整理规则。
 5. 工作完成后，可删除该密钥撤销后续访问；已完成的整理会保留。
@@ -51,6 +51,20 @@ API 基址：`https://docs.suphy.top/api/agent`
 列表返回 `nextStart`，非 null 时继续分页。列表索引可能稍有延迟，写入后通过 GET `/files/{id}` 核对即时状态。请串行执行写入，同一时间避免网页和多个 Agent 并发整理同一批文件；当前存储不提供跨请求事务和整批撤销。
 
 文件夹为空时仍会在网页刷新后显示，预定义标签也会出现在标签建议中。管理界面可继续移动和删除这些文件夹。
+
+## 上传新文件
+
+上传只需要 `upload` 权限。用该 Token 访问 `GET /api/agent/` 可发现 `uploadFile`，其 OpenAPI 定义指向站点根路径下的 `POST /upload`。每次请求用 `multipart/form-data` 发送一个 `file` 字段，由客户端生成带 boundary 的 `Content-Type`。
+
+```sh
+# 示例使用已启用的 R2 渠道。Token 通过环境变量提供。
+curl --fail-with-body \
+  'https://imgbed.example/upload?uploadChannel=cfr2&uploadFolder=reports&returnFormat=full&autoRetry=false' \
+  -H "Authorization: Bearer ${IMG_BED_TOKEN}" \
+  -F 'file=@./report.pdf;type=application/pdf'
+```
+
+将 `uploadChannel` 改为已启用的渠道类型。省略 `uploadFolder` 时上传到根目录。`autoRetry=false` 关闭跨渠道回退。上传成功时返回一个数组，`[0].src` 是固定链接，文件改名或移动后仍有效。若连接中断或超时，先确认是否已上传成功，重复提交可能生成第二份文件。
 
 ## 可交给 Agent 的任务示例
 
